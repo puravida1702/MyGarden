@@ -1057,4 +1057,107 @@ function fsAdd(){const id=$('fsp').value;if(!id){alert(L3('Choose a plant first.
 function fsEdit(id){const v=prompt(L3('First fruit date (YYYY-MM-DD)','Date du premier fruit (AAAA-MM-JJ)','Fecha del primer fruto (AAAA-MM-DD)'),D.fs[id]||today());if(v===null)return;const t=v.trim();if(/^\d{4}-\d{2}-\d{2}$/.test(t)&&!isNaN(new Date(t+'T12:00:00'))){D.fs[id]=t;save();keepY(route)}else if(t)alert(L3('Use the format YYYY-MM-DD, for example 2026-03-15.','Utilisez le format AAAA-MM-JJ, par exemple 2026-03-15.','Use el formato AAAA-MM-DD, por ejemplo 2026-03-15.'))}
 function fsDel(id){if(confirm(L3('Remove this plant from the list of plants that started to fruit?','Retirer cette plante de la liste des plantes qui ont commencé à fructifier ?','¿Quitar esta planta de la lista de plantas que empezaron a dar fruto?'))){delete D.fs[id];save();keepY(route)}}
 addEventListener('hashchange',route);route();sync();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-</script></body></html>
+</script><script>
+/* Export for Emma: read-only. Never calls save(), sync or writes to storage. */
+(function(){
+const SUB='Download my garden data and photos (.json)';
+function hash(s){let h=5381;for(const c of String(s))h=(h*33^c.codePointAt(0))>>>0;return h.toString(36)}
+
+async function build(){
+  const photos=await tx('readonly',s=>s.getAll());
+  const items=[],used={},day=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')?v:null;
+  function add(key,type,title,date,details,tags){
+    let id='mygarden-'+key;
+    used[id]=(used[id]||0)+1;
+    if(used[id]>1)id+='-'+used[id];
+    items.push({id:id,type:type,title:title,date:day(date),details:details||null,tags:tags||[]});
+  }
+  L.concat(D.x||[]).forEach(base=>{
+    const id=base.id,p=D.l[id]?Object.assign({},base,{loc:D.l[id]}):base;
+    const s=info(p),n=names(p),name=n.en+(p.n?' #'+p.n:''),gone=!!D.h[id];
+    const tags=t=>[n.en.toLowerCase(),t].concat(gone?['removed']:[]);
+    const t=D.t[id]||{},ms=D.m[id]||[],last=ms[ms.length-1];
+    const info_=[
+      'Spanish: '+n.es,'French: '+n.fr,'Location: '+where(p),p.x,
+      'Sun: '+SUN[s.sun],'Years to first fruit: '+s.y,'Season: '+s.m,s.u,
+      'Group: '+GN[grp(p)][0],
+      last&&'Latest height: '+last.h+' cm ('+last.d+')',
+      t.t&&'Target size: '+t.t,t.m&&'Max size: '+t.m,t.n&&'Min size to fruit: '+t.n,
+      t.pr&&'Pruning notes: '+t.pr,t.ph&&'Soil pH target: '+t.ph,
+      !gone&&'Watering: '+wAmt(p)+' every '+wEff(p)+' days',
+      !gone&&'Fertilizer: '+dose(p)+' every '+fI(p)+' days',
+      D.si[id]&&'Spray interval: '+D.si[id]+' days',
+      D.hov[id]&&'Health set by hand: '+HK[D.hov[id]][0]
+    ].filter(Boolean).join('; ');
+    add('plant-'+id,'note',name,null,info_,tags('plant'));
+
+    const ev=(key,title,date,details,tag)=>{if(date)add(key+'-'+id+'-'+date,'event',title+': '+name,date,details,tags(tag))};
+    ev('planted','Planted',D.pl[id],null,'planting');
+    ev('watered','Last watered',D.w[id],null,'watering');
+    ev('fed','Last fertilized',D.f[id],null,'fertilizer');
+    ev('pruned','Last pruned',D.pu[id],null,'pruning');
+    ev('sprayed','Last neem spray',D.sp[id],null,'neem');
+    ev('compost','Compost and mulch',D.cm[id],null,'compost');
+    ev('first-fruit','First fruit',D.fs[id],null,'fruit');
+    const fn=D.fn[id];
+    if(fn)ev('fruit-status-'+fn.s,'Fruit check',fn.d,{Y:'Fruiting',N:'Not yet',X:'Off season'}[fn.s],'fruit');
+    (D.hv[id]||[]).forEach(z=>add('harvest-'+id+'-'+z.d+'-'+hash(z.q),'event','Harvest: '+name,z.d,'Quantity: '+z.q,tags('harvest')));
+    ms.forEach(z=>ev('height-'+z.h,'Height '+z.h+' cm',z.d,null,'growth'));
+    (D.r[id]||[]).forEach(z=>ev('move-'+hash(z.a+z.b),'Moved or repotted',z.d,z.a+' to '+z.b,'repotting'));
+    (D.lm[id]||[]).forEach(z=>{
+      if(z.ph!=null)ev('ph','Soil pH '+z.ph,z.d,null,'ph');
+      if(z.l)ev('lime','Limed',z.d,z.g,'lime');
+    });
+    (D.lf[id]||[]).forEach(z=>ev('leaf-'+z.s,'Leaf check',z.d,LFK[z.s]&&LFK[z.s][0],'health'));
+    (D.ns[id]||[]).forEach(z=>add('note-'+id+'-'+z.d+'-'+hash(z.t),'note','Note: '+name,z.d,z.t,tags('observation')));
+    if(D.g[id])add('tip-'+id+'-'+hash(D.g[id]),'note','Good to know: '+name,null,D.g[id],tags('tip'));
+
+    if(gone)return;
+    /* Due tasks only when a last-done date exists, so no dates are invented */
+    const due=(key,title,date,details,tag)=>{if(date)add(key+'-due-'+id+'-'+date,'task',title+': '+name,date,details,tags(tag))};
+    if(D.w[id])due('water','Water',dueW(p),wAmt(p),'watering');
+    if(D.f[id])due('feed','Fertilize',dueF(p),dose(p),'fertilizer');
+    due('prune','Prune',dueP(p),null,'pruning');
+    due('spray','Spray neem',dueS(p),null,'neem');
+  });
+  const plants=L.concat(D.x||[]);
+  for(const z of photos){
+    if(z.u&&D.pd[z.u])continue;
+    const start=/_s$/.test(z.pid),pid=String(z.pid).replace(/_s$/,''),p=plants.find(x=>x.id==pid);
+    const name=p?names(p).en+(p.n?' #'+p.n:''):pid;
+    add('photo-'+(z.u||hash(z.pid+z.d+z.blob.size)),'note',(start?'Start photo: ':'Photo: ')+name,z.d,await b2d(z.blob),
+      (p?[names(p).en.toLowerCase()]:[]).concat('photo',D.h[pid]?['removed']:[]));
+  }
+  Object.values(D.nm||{}).forEach(d=>add('neem-all-'+d,'event','Neem spray (all plants)',d,null,['neem']));
+  Object.values(D.pt||{}).forEach(d=>add('phtest-all-'+d,'event','Monthly pH test',d,null,['ph']));
+  (D.rm||[]).forEach(z=>add('reminder-'+z.d+'-'+hash(z.t),'task',z.t,null,(z.k?'Done':'Open')+', created '+z.d,['reminder']));
+  return {app:'MyGarden',exported_at:new Date().toISOString().replace(/\.\d+Z$/,'Z'),items:items};
+}
+
+window.exportEmma=async function(){
+  const label=document.querySelector('#emma small');
+  if(label)label.textContent='Preparing the file...';
+  try{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(await build(),null,2)],{type:'application/json'}));
+    a.download='mygarden-export-'+today()+'.json';
+    document.body.appendChild(a);a.click();
+    setTimeout(()=>{a.remove();URL.revokeObjectURL(a.href)},60000);
+  }catch(e){alert('Export failed: '+e.message)}
+  if(label)label.textContent=SUB;
+};
+
+/* Adds the button on the home screen, on connected (non-guest) phones */
+function place(){
+  const next=document.querySelector('#app a.tl[href="#/sync"]');
+  if(!SYC||!next||document.getElementById('emma'))return;
+  const b=document.createElement('a');
+  b.id='emma';b.className='tl';b.href='javascript:void 0';b.onclick=exportEmma;
+  b.innerHTML='<b>Export for Emma</b><small>'+SUB+'</small>';
+  next.before(b);
+}
+new MutationObserver(place).observe(document.getElementById('app'),{childList:true});
+place();
+})();
+</script>
+</body></html>
